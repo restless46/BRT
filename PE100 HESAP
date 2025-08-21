@@ -1,0 +1,162 @@
+import React, { useState, useEffect } from "react";
+
+/* ---- Utils ---- */
+const tl  = v => new Intl.NumberFormat("tr-TR",{style:"currency",currency:"TRY",maximumFractionDigits:2}).format(isFinite(v)?v:0);
+const nf2 = v => new Intl.NumberFormat("tr-TR",{maximumFractionDigits:2}).format(isFinite(v)?v:0);
+
+/* CSV/TSV -> KG/MT tablo parse (Başlıklar: DN, PN4, PN5, PN6, PN8, PN10, PN12_5, PN16, PN20, PN25) */
+function parseTable(text){
+  const rows = text.trim().split(/\r?\n/).map(r => r.split(/\t|,|;|\s{2,}/).map(c => c.trim()));
+  if (!rows.length) return {};
+  const header   = rows[0].map(h => h.replace(/\s+/g,"").toUpperCase());
+  const idxDN    = header.indexOf("DN");
+  const pnHeads  = ["PN4","PN5","PN6","PN8","PN10","PN12_5","PN16","PN20","PN25"];
+  const pnIdx    = Object.fromEntries(pnHeads.map(h => [h, header.indexOf(h)]));
+  const table    = {};
+  for (let i=1;i<rows.length;i++){
+    const r  = rows[i];
+    const dn = Number(r[idxDN]);
+    if (!dn) continue;
+    table[dn] = {};
+    pnHeads.forEach(h => {
+      const raw = (r[pnIdx[h]]||"").toString().replace(",",".");
+      const val = Number(raw);
+      if (isFinite(val)) table[dn][h] = val;
+    });
+  }
+  return table;
+}
+
+/* Local storage hook */
+function useLocalStorage(key, initial){
+  const [state, setState] = useState(()=>{
+    try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : initial; }
+    catch { return initial; }
+  });
+  useEffect(()=>{ try { localStorage.setItem(key, JSON.stringify(state)); } catch {} },[key,state]);
+  return [state, setState];
+}
+
+export default function App(){
+  // KG/MT ana tablo
+  const [kgTable, setKgTable] = useLocalStorage("pe100-kgmt", {});
+  const [pasteBox, setPasteBox] = useState("");
+
+  // Basit hesap girdileri
+  const [dn, setDn]             = useState(110);
+  const [pn, setPn]             = useState(10);     // 4,5,6,8,10,12.5,16,20,25
+  const [meters, setMeters]     = useState(100);
+  const [usdPerKg, setUsdPerKg] = useState(2.10);   // USD/kg
+  const [usdTry, setUsdTry]     = useState(35.00);  // kur
+
+  function applyPaste(){
+    try { const parsed = parseTable(pasteBox); setKgTable(prev => ({...prev, ...parsed})); setPasteBox(""); }
+    catch { alert("Tablo okunamadı. Başlıklar: DN, PN4..PN25 olmalı."); }
+  }
+
+  function getKgMt(dn, pn){
+    const row = kgTable[dn];
+    if (!row) return NaN;
+    const key = (pn===12.5) ? "PN12_5" : ("PN" + pn);
+    return row[key] !== undefined ? row[key] : NaN;
+  }
+
+  const kgmt   = getKgMt(dn, pn);
+  const netKg  = isFinite(kgmt) ? kgmt * meters : 0;
+  const tutarKdvHaric = netKg * usdPerKg * usdTry;  // TL (KDV hariç)
+  const birimTLm      = meters>0 ? tutarKdvHaric / meters : 0;
+
+  function resetData(){
+    if (confirm("Veri ve alanları sıfırlayayım mı?")){
+      localStorage.removeItem("pe100-kgmt");
+      location.reload();
+    }
+  }
+
+  const pnOptions = [4,5,6,8,10,12.5,16,20,25];
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-6">
+      <div className="mx-auto max-w-5xl space-y-6">
+        <header className="flex items-center justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold">Basit PE100 Fiyat Hesabı</h1>
+            <p className="text-slate-600">
+              Ürünü seç, metreyi gir, <b>USD/kg</b> fiyatı ve kuru yaz; sistem
+              <b> KDV Hariç Toplam</b> ve <b> toplam kg</b> verir.
+            </p>
+          </div>
+          <button className="px-3 py-2 rounded-2xl shadow bg-white" onClick={resetData}>Veri Sıfırla</button>
+        </header>
+
+        {/* KG/MT Tablosu içe aktar */}
+        <section className="bg-white rounded-2xl shadow p-4">
+          <h2 className="text-lg font-medium mb-2">KG/MT Tablosu (tek seferlik yapıştır)</h2>
+          <p className="text-sm text-slate-600 mb-2">
+            Başlıklar: <b>DN, PN4, PN5, PN6, PN8, PN10, PN12_5, PN16, PN20, PN25</b>.
+          </p>
+          <textarea
+            value={pasteBox}
+            onChange={e=> setPasteBox(e.target.value)}
+            className="w-full h-28 border rounded-xl p-2"
+            placeholder={"DN,PN4,PN5,PN6,PN8,PN10,PN12_5,PN16,PN20,PN25\n110,,,,,2.90,3.60,4.30,5.00,6.10"}
+          />
+          <div className="mt-2 flex gap-2">
+            <button onClick={applyPaste} className="px-3 py-2 rounded-xl bg-slate-900 text-white">Tabloyu Ekle/Güncelle</button>
+            <span className="text-xs text-slate-500">Kayıtlı DN sayısı: {Object.keys(kgTable).length}</span>
+          </div>
+        </section>
+
+        {/* Hesap kutusu */}
+        <section className="bg-white rounded-2xl shadow p-4 grid md:grid-cols-2 gap-6">
+          <div className="space-y-3">
+            <div>
+              <label className="block text-sm text-slate-600">DN</label>
+              <input type="number" value={dn} onChange={e=> setDn(Number(e.target.value))} className="w-full border rounded-xl p-2"/>
+            </div>
+            <div>
+              <label className="block text-sm text-slate-600">PN</label>
+              <select value={String(pn)} onChange={e=> setPn(Number(e.target.value))} className="w-full border rounded-xl p-2">
+                {pnOptions.map(v => (
+                  <option key={v} value={v}>{v===12.5 ? "PN12.5" : "PN"+v}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm text-slate-600">Uzunluk (metre)</label>
+              <input type="number" value={meters} onChange={e=> setMeters(Number(e.target.value))} className="w-full border rounded-xl p-2"/>
+            </div>
+            <div>
+              <label className="block text-sm text-slate-600">Fiyat (USD/kg)</label>
+              <input type="number" step="0.01" value={usdPerKg} onChange={e=> setUsdPerKg(Number(e.target.value))} className="w-full border rounded-xl p-2"/>
+            </div>
+            <div>
+              <label className="block text-sm text-slate-600">Kur (USD → TL)</label>
+              <input type="number" step="0.01" value={usdTry} onChange={e=> setUsdTry(Number(e.target.value))} className="w-full border rounded-xl p-2"/>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="p-4 rounded-xl bg-slate-50">
+              <div className="text-slate-600 text-sm">KG/MT</div>
+              <div className="text-2xl font-semibold">{isFinite(kgmt) ? nf2(kgmt) : "—"}</div>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50">
+              <div className="text-slate-600 text-sm">Toplam Ağırlık</div>
+              <div className="text-2xl font-semibold">{nf2(netKg)} kg</div>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50">
+              <div className="text-slate-600 text-sm">KDV Hariç Toplam</div>
+              <div className="text-2xl font-semibold">{tl(tutarKdvHaric)}</div>
+              <div className="text-slate-500 text-sm">Birim: {tl(birimTLm)} / m</div>
+            </div>
+          </div>
+        </section>
+
+        <footer className="text-center text-slate-400 text-xs py-4">
+          © {new Date().getFullYear()} PE100 Basit Hesap • Veriler cihazında saklanır.
+        </footer>
+      </div>
+    </div>
+  );
+}
